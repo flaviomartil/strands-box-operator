@@ -187,7 +187,8 @@ kubectl create token box-admin -n box-operator-system
 
 In the console you can, with forms and clicks:
 
-- create a Box or a policy;
+- see for each agent whether it is protected, and what it can reach, run and read;
+- create a Box or a policy, also from a template;
 - give an agent a policy, or give one policy to several agents;
 - see every policy on an agent, its own and the guards of its namespace;
 - add a guard to a namespace, and make a guard skip one agent;

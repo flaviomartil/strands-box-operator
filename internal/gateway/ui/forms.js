@@ -64,8 +64,6 @@ function checkedHosts(hosts) {
   return hosts;
 }
 
-const RULE = /((?:@\w+\("[^"]*"\)\s*)*)(permit|forbid)\s*\(([^;]*);/g;
-
 const some = (items, limit = 3) => (items.length > limit
   ? items.slice(0, limit).join(", ") + " and " + (items.length - limit) + " more"
   : items.join(", "));
@@ -156,6 +154,9 @@ function guardSelects(policy, namespace) {
 }
 
 const patch = (kind, name, change) => api("PATCH", pathOf(kind, name), JSON.stringify(change));
+const patchBox = (box, change) => api("PATCH", boxPath(box), JSON.stringify(change));
+const boxOf = (key) => state.boxes.find((box) => boxKey(box) === key);
+const boxRef = (box) => ({ namespace: box.metadata.namespace, name: box.metadata.name });
 
 function field(label, control, hint) {
   return el("label", { class: "field" }, el("span", {}, label), control, hint && el("small", { class: "hint" }, hint));
@@ -166,6 +167,20 @@ function checkbox(label, checked, onchange, hint) {
   return el("label", { class: "check" }, input, el("span", {}, label), hint && el("small", { class: "hint" }, hint));
 }
 
+// A switch row: the name, a hint, and the switch that stages a change.
+function switchRow(label, on, change, hint, changed) {
+  return el("div", { class: "who" },
+    el("button", {
+      type: "button", class: "switch", role: "switch", "aria-checked": on ? "true" : "false",
+      "aria-label": label.join(" "), onclick: () => change(!on),
+    }),
+    el("span", {}, el("b", {}, label[0]), label[1] ? " " : null, label[1] ? el("span", { class: "muted" }, label[1]) : null),
+    el("span", { class: "grow" }),
+    changed ? badge("Not saved", "warn") : hint ? el("small", { class: "hint" }, hint) : null);
+}
+
+const boxLabel = (box) => [box.metadata.name, box.metadata.namespace];
+
 // The spec fields for a list of policies: the first is policyRef, the others are policyRefs.
 const policyRefsOf = (names) => ({
   policyRef: names.length ? { name: names[0] } : null,
@@ -175,7 +190,7 @@ const policyRefsOf = (names) => ({
 const agentPolicies = () => state.policies.filter((policy) => !isGuard(policy)).map((policy) => policy.metadata.name);
 const nowHint = (box) => (ownPolicies(box).length ? "now: " + ownPolicies(box).join(", ") : "now: no policy");
 
-// openForm shows a dialog with fields. save returns the saved object, which the page then selects.
+// openForm shows a dialog with fields. save returns the saved object, which the page then opens.
 function openForm(title, body, save, yamlKind) {
   const error = el("p", { class: "error", role: "alert" });
   const form = el("form", {
@@ -186,7 +201,7 @@ function openForm(title, body, save, yamlKind) {
       try {
         const saved = await save();
         $("form").close();
-        if (saved && saved.metadata) state.selected = saved.metadata.name;
+        if (saved && saved.metadata) openSaved(saved);
         await refresh();
       } catch (problem) {
         if (problem.message !== "unauthorized") error.textContent = problem.message;
@@ -220,12 +235,12 @@ function newBox() {
       if (event.target.checked) chosen.push(policyName);
       else chosen.splice(chosen.indexOf(policyName), 1);
     })))
-    : el("p", { class: "muted" }, "No policy exists yet. Create one on the Policies page.");
+    : el("p", { class: "muted" }, "No policy exists yet. Create one on the Rules page.");
   const script = el("textarea", { rows: "7", spellcheck: "false", required: "" }, START_SCRIPT);
   const programs = el("textarea", { rows: "3", spellcheck: "false" }, "/usr/bin/sleep\n/usr/bin/coreutils\n");
   const memory = el("input", { value: "512Mi" });
   const keep = el("input", { type: "checkbox" });
-  openForm("New Box", [
+  openForm("New agent", [
     field("Name", name),
     field("Namespace", namespace, "Where the agent runs. The guards of this namespace apply to it."),
     field("Image", image, "The agent's own image. It needs glibc 2.34 or newer, and no Box binary."),
@@ -247,12 +262,7 @@ function newBox() {
     const target = namespace.value.trim();
     return api("POST", "/namespaces/" + encodeURIComponent(target) + "/boxes", JSON.stringify({
       apiVersion: API_VERSION, kind: "Box", metadata: { name: name.value.trim() }, spec,
-    })).then((saved) => {
-      state.namespace = target;
-      localStorage.setItem("namespace", target);
-      showScope();
-      return saved;
-    });
+    }));
   }, "boxes");
 }
 
@@ -269,12 +279,12 @@ function newPolicy(asGuard, namespaces, template) {
   const chosen = new Set(namespaces || []);
   const spaces = el("div", { class: "checks" }, known.map((namespace) => checkbox(namespace, chosen.has(namespace),
     (event) => (event.target.checked ? chosen.add(namespace) : chosen.delete(namespace)))));
+  const pickAgents = (picked, hint) => (state.boxes.length
+    ? el("div", { class: "checks" }, state.boxes.map((box) => checkbox(boxKey(box), false,
+      (event) => (event.target.checked ? picked.add(boxKey(box)) : picked.delete(boxKey(box))), hint && hint(box))))
+    : el("p", { class: "muted" }, "No agent exists yet."));
   const users = new Set();
-  const agents = el("div", { class: "checks" }, state.boxes.length
-    ? state.boxes.map((box) => checkbox(box.metadata.name, false,
-      (event) => (event.target.checked ? users.add(box.metadata.name) : users.delete(box.metadata.name)),
-      nowHint(box)))
-    : el("p", { class: "muted" }, "No Box exists in " + state.namespace + "."));
+  const targets = new Set();
   const allowed = el("textarea", { rows: "3", spellcheck: "false", placeholder: "pypi.org" });
   const blocked = el("textarea", { rows: "3", spellcheck: "false", placeholder: "example.com" });
   const other = el("textarea", { rows: "7", spellcheck: "false" }, template ? template.rules : asGuard ? "" : START_RULES);
@@ -282,15 +292,11 @@ function newPolicy(asGuard, namespaces, template) {
     maxlength: "200", placeholder: "Agents can read from GitHub only", value: template ? template.description : null,
   });
 
-  const targets = new Set();
-  const forAgents = field("Agents in " + state.namespace + " that this guard reaches", el("div", { class: "checks" }, state.boxes.length
-    ? state.boxes.map((box) => checkbox(box.metadata.name, false,
-      (event) => (event.target.checked ? targets.add(box.metadata.name) : targets.delete(box.metadata.name))))
-    : el("p", { class: "muted" }, "No Box exists in " + state.namespace + ".")),
-  "The agents get the guard whatever policy they name. With no agent selected, the guard reaches no agent.");
+  const forAgents = field("Agents that this guard reaches", pickAgents(targets),
+    "The agents get the guard whatever policy they name. With no agent selected, the guard reaches no agent.");
   const forGuard = field("Namespaces", spaces, "The guard reaches every agent of these namespaces.");
   const forOwn = [
-    field("Agents in " + state.namespace + " that get this policy", agents,
+    field("Agents that get this policy", pickAgents(users, nowHint),
       "The agent gets this policy in addition to the policies it has now."),
     field("Sites the agents can reach", allowed, "One site on each line. Only the exact name is allowed."),
   ];
@@ -306,7 +312,8 @@ function newPolicy(asGuard, namespaces, template) {
   type.addEventListener("change", show);
   show();
 
-  openForm(template ? "New from the template " + template.label : "New policy", [
+  const title = template ? "New from the template " + template.label : asGuard ? "New guard" : "New policy";
+  openForm(title, [
     field("Name", name),
     field("Type", type),
     forAgents,
@@ -326,7 +333,7 @@ function newPolicy(asGuard, namespaces, template) {
     };
     if (!spec.policy) throw new Error("The policy has no rule. Add a site or a rule.");
     if (type.value === "agents") {
-      spec.boxes = [...targets].map((boxName) => ({ namespace: state.namespace, name: boxName }));
+      spec.boxes = [...targets].map((key) => boxRef(boxOf(key)));
     } else if (guard) {
       if (!chosen.size) throw new Error("Select one namespace or more for the guard.");
       const selector = selectorFor([...chosen]);
@@ -343,13 +350,33 @@ function newPolicy(asGuard, namespaces, template) {
       spec,
     }));
     if (!guard) {
-      for (const boxName of users) {
-        const box = state.boxes.find((item) => item.metadata.name === boxName);
-        await patch("boxes", boxName, { spec: policyRefsOf([...ownPolicies(box), saved.metadata.name]) });
+      for (const key of users) {
+        const box = boxOf(key);
+        await patchBox(box, { spec: policyRefsOf([...ownPolicies(box), saved.metadata.name]) });
       }
     }
     return saved;
   }, "policies");
+}
+
+// The templates show only when a person starts a policy or a guard.
+function openGallery(asGuard) {
+  const close = () => $("gallery").close();
+  const card = (title, text, source, start) => el("button", {
+    type: "button", class: "tcard" + (asGuard ? " guard" : ""), onclick: () => { close(); start(); },
+  }, el("b", {}, title), el("span", {}, text), source && el("small", {}, source));
+  $("gallery").replaceChildren(
+    el("div", { class: "bar" }, el("h2", {}, asGuard ? "New guard" : "New policy"), el("span", { class: "grow" }),
+      el("button", { type: "button", onclick: close }, "Cancel")),
+    el("p", { class: "hint" }, asGuard
+      ? "A guard covers every agent of a namespace and can only forbid. Select a template: you choose the name and the namespaces, and nothing applies before you save."
+      : "A policy says what an agent can do. Select a template: you choose the name and the agents, and nothing applies before you save."),
+    el("div", { class: "gallery" },
+      POLICY_TEMPLATES.filter((template) => template.guard === asGuard).map((template) =>
+        card(template.label, template.description, template.source, () => newPolicy(asGuard, [], template))),
+      card("Start empty", asGuard ? "Write the rules, or list the sites to block." : "Write the rules, or list the sites to allow.",
+        null, () => newPolicy(asGuard, []))));
+  $("gallery").showModal();
 }
 
 // A change on a detail page waits here until the person selects Save: a click alone changes no agent.
@@ -378,10 +405,10 @@ function keepsDraft() {
 function stage(changes, name, value, same) {
   if (same) delete changes[name];
   else changes[name] = value;
-  renderDetail();
+  draw(true);
 }
 
-// stageIn does the same for one entry of a map of changes, such as one agent of a checklist.
+// stageIn does the same for one entry of a map of changes, such as one agent of a list.
 function stageIn(changes, name, entry, value, same) {
   const map = { ...(changes[name] || {}) };
   if (same) delete map[entry];
@@ -394,9 +421,10 @@ const sameList = (a, b) => a.length === b.length && a.every((item) => b.includes
 function saveBar(save) {
   if (!hasDraft()) return null;
   return el("div", { class: "savebar" },
-    el("span", {}, "These changes are not applied yet."),
+    el("b", {}, "Not saved"),
+    el("span", { class: "muted" }, "Nothing reaches an agent before you save."),
     el("span", { class: "grow" }),
-    el("button", { type: "button", onclick: () => { dropDraft(); renderDetail(); } }, "Discard"),
+    el("button", { type: "button", onclick: () => { dropDraft(); draw(true); } }, "Discard"),
     el("button", {
       type: "button",
       class: "primary",
@@ -412,12 +440,28 @@ function saveBar(save) {
     }, "Save changes"));
 }
 
-// siteList shows sites as removable items with a box to add one. change gets the new list.
-function siteList(title, hosts, change, empty) {
-  const input = el("input", { placeholder: "example.com", "aria-label": "Site to add to: " + title });
-  const add = () => {
+function exemptWith(exemptBoxes, box, exempt) {
+  const others = (exemptBoxes || []).filter((kept) =>
+    !(kept.namespace === box.metadata.namespace && kept.name === box.metadata.name));
+  return exempt ? [...others, { namespace: box.metadata.namespace, name: box.metadata.name }] : others;
+}
+
+// ruleDraft gives the sites and the text of a policy with the changes that are not saved yet.
+function ruleDraft(policy) {
+  const changes = draftOf("policies/" + policy.metadata.name);
+  const stored = sitesOf(policy.spec.policy);
+  const allowed = changes.allowed || stored.allowed;
+  const blocked = changes.blocked || stored.blocked;
+  const text = changes.allowed || changes.blocked ? policyText({ other: stored.other, allowed, blocked }) : policy.spec.policy;
+  return { changes, stored, allowed, blocked, text };
+}
+
+// siteControls adds and removes the sites that the console wrote. Every other rule stays as text.
+function siteControls(policy, { changes, stored, allowed, blocked }) {
+  const input = el("input", { placeholder: "example.com", "aria-label": "Site" });
+  const put = (name, list) => {
     const host = input.value.trim().toLowerCase();
-    if (!host || hosts.includes(host)) return;
+    if (!host || list.includes(host)) return;
     try {
       checkedHosts([host]);
     } catch (problem) {
@@ -426,179 +470,174 @@ function siteList(title, hosts, change, empty) {
     }
     // The page does not redraw under a box that a person types in.
     input.blur();
-    change([host, ...hosts]);
+    stage(changes, name, [host, ...list], false);
   };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); add(); }
-  });
-  return [
-    el("h3", {}, title),
-    hosts.length
-      ? el("div", { class: "chips" }, hosts.map((host) => el("span", { class: "chip" }, host,
-        el("button", {
-          type: "button",
-          title: "Remove " + host,
-          "aria-label": "Remove " + host,
-          onclick: () => change(hosts.filter((kept) => kept !== host)),
-        }, "\u00d7"))))
-      : el("p", { class: "muted" }, empty),
-    el("div", { class: "bar" }, input, el("button", { type: "button", onclick: add }, "Add")),
-  ];
+  const chips = (title, name, list) => list.length > 0 && el("div", { class: "chips" },
+    el("span", { class: "hint" }, title),
+    list.map((host) => el("span", { class: "chip" }, host, el("button", {
+      type: "button", title: "Remove " + host, "aria-label": "Remove " + host,
+      onclick: () => {
+        const next = list.filter((kept) => kept !== host);
+        stage(changes, name, next, sameList(next, stored[name]));
+      },
+    }, "\u00d7"))));
+  return el("div", { class: "panel sites" },
+    el("div", { class: "addrow" }, input,
+      !isGuard(policy) && el("button", { type: "button", onclick: () => put("allowed", allowed) }, "Allow this site"),
+      el("button", { type: "button", onclick: () => put("blocked", blocked) }, "Block this site")),
+    chips("Allowed here", "allowed", allowed),
+    chips("Blocked here", "blocked", blocked),
+    el("p", { class: "hint" }, "A block also covers the subdomains. Change every other rule in the YAML."));
 }
 
-function exemptWith(exemptBoxes, box, exempt) {
-  const others = (exemptBoxes || []).filter((kept) =>
-    !(kept.namespace === box.metadata.namespace && kept.name === box.metadata.name));
-  return exempt ? [...others, { namespace: box.metadata.namespace, name: box.metadata.name }] : others;
-}
-
-// The controls of a policy: its sites, and the agents or the namespaces that get it.
-function policyControls(policy) {
+// ruleAudience shows who gets a policy or a guard, with a switch for each agent or namespace.
+function ruleAudience(policy, changes) {
   const name = policy.metadata.name;
-  if (fleetOwns(policy)) {
-    return el("p", { class: "note" }, "Strands Fleet writes this policy, so a change here does not stay. Block or allow a site in the ",
-      el("a", { href: "/fleet/?tab=policy" }, "Policy tab"), ".");
-  }
-  const changes = draftOf("policies/" + name);
-  const stored = sitesOf(policy.spec.policy);
-  const allowed = changes.allowed || stored.allowed;
-  const blocked = changes.blocked || stored.blocked;
-  const written = ownDescription(policy);
-  const parts = [
-    field("Description", el("input", {
-      maxlength: "200",
-      value: "description" in changes ? changes.description : written,
-      placeholder: summary(policy.spec.policy),
-      onchange: (event) => stage(changes, "description", event.target.value.trim(), event.target.value.trim() === written),
-    }), "One short sentence on what the policy does. Empty: the console writes one from the rules."),
-  ];
-
+  const none = el("p", { class: "muted" }, "No agent exists yet.");
   if (!isGuard(policy)) {
     const users = changes.users || {};
-    parts.push(el("h3", {}, "Agents in " + state.namespace + " that use this policy"));
-    parts.push(state.boxes.length
-      ? el("div", { class: "checks" }, state.boxes.map((box) => {
-        const uses = usesPolicy(box, name);
-        const others = ownPolicies(box).filter((other) => other !== name);
-        const wanted = box.metadata.name in users ? users[box.metadata.name] : uses;
-        return checkbox(box.metadata.name, wanted,
-          (event) => stageIn(changes, "users", box.metadata.name, event.target.checked, event.target.checked === uses),
-          others.length ? "also: " + others.join(", ") : "");
-      }))
-      : el("p", { class: "muted" }, "No Box exists in " + state.namespace + "."));
-    parts.push(siteList("Sites the agents can reach", allowed,
-      (next) => stage(changes, "allowed", next, sameList(next, stored.allowed)),
-      "The console added no site. See the policy text for other rules."));
-  } else {
-    const selected = guardNamespaces(policy);
-    if (forBoxes(policy)) {
-      const named = changes.named || {};
-      const elsewhere = policy.spec.boxes.filter((item) => item.namespace !== state.namespace);
-      parts.push(el("h3", {}, "Agents in " + state.namespace + " that this guard reaches"));
-      parts.push(state.boxes.length
-        ? el("div", { class: "checks" }, state.boxes.map((box) => {
-          const reaches = namesBox(policy.spec.boxes, box);
-          const wanted = box.metadata.name in named ? named[box.metadata.name] : reaches;
-          return checkbox(box.metadata.name, wanted,
-            (event) => stageIn(changes, "named", box.metadata.name, event.target.checked, event.target.checked === reaches));
-        }))
-        : el("p", { class: "muted" }, "No Box exists in " + state.namespace + "."));
-      if (elsewhere.length) {
-        parts.push(el("p", { class: "hint" }, "Also listed: " + elsewhere.map((item) => item.namespace + "/" + item.name).join(", ") + "."));
-      }
-    } else if (selected) {
-      parts.push(el("h3", {}, "Namespaces that this guard reaches"));
-      const wanted = changes.namespaces || selected;
-      const known = [...new Set([...state.namespaces, ...selected, state.namespace])];
-      parts.push(el("div", { class: "checks" }, known.map((namespace) => checkbox(namespace, wanted.includes(namespace),
-        (event) => {
-          const next = event.target.checked ? [...wanted, namespace] : wanted.filter((kept) => kept !== namespace);
-          if (!next.length) {
-            event.target.checked = true;
-            alert("A guard needs one namespace or more. Delete the guard to remove it.");
-            return;
-          }
-          stage(changes, "namespaces", next, sameList(next, selected));
-        }))));
-    } else {
-      parts.push(el("h3", {}, "Namespaces that this guard reaches"));
-      parts.push(el("p", { class: "muted" }, reach(policy) + ". Use Edit to change this selector."));
-    }
-    const exempt = changes.exempt || {};
-    const inReach = state.boxes.filter((box) => guardReaches(policy, box));
-    parts.push(el("h3", {}, "Agents in " + state.namespace + " that this guard skips"));
-    parts.push(inReach.length
-      ? el("div", { class: "checks" }, inReach.map((box) => {
-        const skips = isExempt(policy, box);
-        const wanted = box.metadata.name in exempt ? exempt[box.metadata.name] : skips;
-        return checkbox(box.metadata.name, wanted,
-          (event) => stageIn(changes, "exempt", box.metadata.name, event.target.checked, event.target.checked === skips));
-      }))
-      : el("p", { class: "muted" }, "The guard reaches no Box in " + state.namespace + "."));
-  }
-  parts.push(siteList("Blocked sites", blocked,
-    (next) => stage(changes, "blocked", next, sameList(next, stored.blocked)), "The console blocked no site."));
-
-  parts.push(saveBar(async () => {
-    const spec = {};
-    if (changes.allowed || changes.blocked) spec.policy = policyText({ other: stored.other, allowed, blocked });
-    if (changes.namespaces) spec.namespaceSelector = selectorFor(changes.namespaces);
-    if (changes.named) {
-      const here = (item) => item.namespace === state.namespace;
-      spec.boxes = [
-        ...policy.spec.boxes.filter((item) => !(here(item) && changes.named[item.name] === false)),
-        ...Object.entries(changes.named)
-          .filter(([boxName, wanted]) => wanted && !policy.spec.boxes.some((item) => here(item) && item.name === boxName))
-          .map(([boxName]) => ({ namespace: state.namespace, name: boxName })),
-      ];
-    }
-    if (changes.exempt) {
-      spec.exemptBoxes = Object.entries(changes.exempt).reduce((list, [boxName, skip]) =>
-        exemptWith(list, { metadata: { namespace: state.namespace, name: boxName } }, skip), policy.spec.exemptBoxes);
-    }
-    const change = Object.keys(spec).length ? { spec } : {};
-    if ("description" in changes) change.metadata = { annotations: { [DESCRIPTION]: changes.description || null } };
-    if (Object.keys(change).length) await patch("policies", name, change);
-    for (const [boxName, uses] of Object.entries(changes.users || {})) {
-      const box = state.boxes.find((item) => item.metadata.name === boxName);
+    return [el("h3", {}, "Who gets it"), el("div", { class: "panel" }, state.boxes.length ? state.boxes.map((box) => {
+      const key = boxKey(box);
+      const uses = usesPolicy(box, name);
       const others = ownPolicies(box).filter((other) => other !== name);
-      await patch("boxes", boxName, { spec: policyRefsOf(uses ? [...others, name] : others) });
-    }
-  }));
+      return switchRow(boxLabel(box), key in users ? users[key] : uses,
+        (wanted) => stageIn(changes, "users", key, wanted, wanted === uses),
+        others.length ? "also " + others.join(", ") : "", key in users);
+    }) : none)];
+  }
+
+  const parts = [];
+  const selected = guardNamespaces(policy);
+  if (forBoxes(policy)) {
+    const named = changes.named || {};
+    const unknown = policy.spec.boxes.filter((item) => !state.boxes.some((box) => namesBox([item], box)));
+    parts.push(el("h3", {}, "Agents it covers"), el("div", { class: "panel" }, state.boxes.length ? state.boxes.map((box) => {
+      const key = boxKey(box);
+      const reaches = namesBox(policy.spec.boxes, box);
+      return switchRow(boxLabel(box), key in named ? named[key] : reaches,
+        (wanted) => stageIn(changes, "named", key, wanted, wanted === reaches), "", key in named);
+    }) : none,
+    unknown.length > 0 && el("p", { class: "hint" }, "Also listed, but not found: " + unknown.map((item) => item.namespace + "/" + item.name).join(", ") + ".")));
+    return parts;
+  }
+  if (selected) {
+    const wanted = changes.namespaces || selected;
+    const known = [...new Set([...state.namespaces, ...selected])];
+    parts.push(el("h3", {}, "Namespaces it covers"), el("div", { class: "panel" }, known.map((namespace) => {
+      const count = state.boxes.filter((box) => box.metadata.namespace === namespace).length;
+      return switchRow([namespace, count + (count === 1 ? " agent" : " agents")], wanted.includes(namespace), (on) => {
+        const next = on ? [...wanted, namespace] : wanted.filter((kept) => kept !== namespace);
+        if (!next.length) {
+          alert("A guard needs one namespace or more. Delete the guard to remove it.");
+          return;
+        }
+        stage(changes, "namespaces", next, sameList(next, selected));
+      }, "", wanted.includes(namespace) !== selected.includes(namespace));
+    })));
+  } else {
+    parts.push(el("h3", {}, "Namespaces it covers"),
+      el("div", { class: "panel" }, el("p", { class: "muted" }, reach(policy) + ". Use Edit YAML to change this selector.")));
+  }
+  const exempt = changes.exempt || {};
+  const inReach = state.boxes.filter((box) => guardReaches(policy, box));
+  parts.push(el("h3", {}, "Agents it reaches now"), el("div", { class: "panel" }, inReach.length ? inReach.map((box) => {
+    const key = boxKey(box);
+    const skips = isExempt(policy, box);
+    const wanted = key in exempt ? exempt[key] : skips;
+    return el("div", { class: "who" },
+      el("span", {}, el("b", {}, box.metadata.name), " ", el("span", { class: "muted" }, box.metadata.namespace)),
+      el("span", { class: "grow" }),
+      key in exempt ? badge("Not saved", "warn") : wanted ? badge("Skipped", "idle") : null,
+      el("button", { type: "button", onclick: () => stageIn(changes, "exempt", key, !wanted, !wanted === skips) },
+        wanted ? "Apply to this agent" : "Skip this agent"));
+  }) : el("p", { class: "muted" }, "The guard reaches no agent.")));
   return parts;
 }
 
-// Every policy that reaches a Box: its own policy, which a list changes, and the guards of its namespace.
-function boxPolicies(box) {
-  const name = box.metadata.name;
+async function saveRule(policy, { changes, stored, allowed, blocked }) {
+  const name = policy.metadata.name;
+  const spec = {};
+  if (changes.allowed || changes.blocked) spec.policy = policyText({ other: stored.other, allowed, blocked });
+  if (changes.namespaces) spec.namespaceSelector = selectorFor(changes.namespaces);
+  if (changes.named) {
+    const off = (item) => changes.named[item.namespace + "/" + item.name] === false;
+    spec.boxes = [
+      ...policy.spec.boxes.filter((item) => !off(item)),
+      ...Object.entries(changes.named)
+        .filter(([key, wanted]) => wanted && !policy.spec.boxes.some((item) => item.namespace + "/" + item.name === key))
+        .map(([key]) => boxRef(boxOf(key))),
+    ];
+  }
+  if (changes.exempt) {
+    spec.exemptBoxes = Object.entries(changes.exempt).reduce((list, [key, skip]) =>
+      exemptWith(list, boxOf(key), skip), policy.spec.exemptBoxes);
+  }
+  const change = Object.keys(spec).length ? { spec } : {};
+  if ("description" in changes) change.metadata = { annotations: { [DESCRIPTION]: changes.description || null } };
+  if (Object.keys(change).length) await patch("policies", name, change);
+  for (const [key, uses] of Object.entries(changes.users || {})) {
+    const box = boxOf(key);
+    const others = ownPolicies(box).filter((other) => other !== name);
+    await patchBox(box, { spec: policyRefsOf(uses ? [...others, name] : others) });
+  }
+}
+
+function layer(kind, name, note, controls) {
+  return el("div", { class: "layer " + kind },
+    el("span", { class: "tag" }, kind.startsWith("guard") ? [el("i", { class: "shield" }), "Guard"] : "Policy"),
+    el("b", {}, name), note, el("span", { class: "grow" }), controls);
+}
+
+// agentRules shows every rule on an agent as layers: the guards of its namespace, which it cannot
+// remove, and then the policies that it names.
+function agentRules(box) {
   const namespace = box.metadata.namespace;
-  const changes = draftOf("boxes/" + name);
+  const changes = draftOf("boxes/" + boxKey(box));
   const stored = ownPolicies(box);
   const own = changes.own || stored;
   const stageOwn = (next) => stage(changes, "own", next, sameList(next, stored) && next.length === stored.length);
   const skip = changes.skip || {};
   const added = changes.guards || [];
-  const loaded = new Set(((reportOf(box) || { spec: { policies: [] } }).spec.policies).map((policy) => policy.name));
-  const loadState = (policyName) => (loaded.has(policyName) ? badge("Loaded", "ok") : badge("Not loaded yet", "warn"));
+  const loaded = new Set(((reportOf(box) || { spec: { policies: [] } }).spec.policies || []).map((policy) => policy.name));
+  const loadState = (policyName) => (loaded.has(policyName) ? null : badge("Not loaded yet", "warn"));
   const notSaved = () => badge("Not saved", "warn");
   const exists = (policyName) => state.policies.some((policy) => policy.metadata.name === policyName);
-  const missing = own.filter((policyName) => !exists(policyName));
+  const open = (ruleName) => exists(ruleName) && el("button", { type: "button", onclick: () => go("rules", ruleName) }, "Open");
   const guards = state.policies.filter((policy) => isGuard(policy) && guardReaches(policy, box));
   const addable = state.policies.filter((policy) => isGuard(policy) && !fleetOwns(policy) &&
     guardNamespaces(policy) && !guardSelects(policy, namespace) && !added.includes(policy.metadata.name));
 
-  const rows = own.map((policyName) => el("tr", {},
-    el("td", { class: "wrap" }, policyName),
-    el("td", {}, "Policy of the agent"),
-    el("td", {}, !stored.includes(policyName) ? notSaved()
-      : !exists(policyName) ? badge("Does not exist", "bad") : loadState(policyName)),
-    el("td", {}, el("button", {
+  const layers = [];
+  for (const guard of guards) {
+    const guardName = guard.metadata.name;
+    const skips = isExempt(guard, box);
+    const wanted = guardName in skip ? skip[guardName] : skips;
+    layers.push(layer("guard" + (wanted ? " skipped" : ""), guardName,
+      guardName in skip ? notSaved() : skips ? badge("Skips this agent", "idle")
+        : loadState(guardName) || el("span", { class: "muted" }, forBoxes(guard) ? "for this agent" : "from the namespace " + namespace),
+      [open(guardName), !fleetOwns(guard) && el("button", {
+        type: "button", onclick: () => stageIn(changes, "skip", guardName, !wanted, !wanted === skips),
+      }, wanted ? "Apply to this agent" : "Skip this agent")]));
+  }
+  for (const guardName of added) {
+    layers.push(layer("guard", guardName, notSaved(), el("button", {
       type: "button",
-      onclick: () => stageOwn(own.filter((kept) => kept !== policyName)),
-    }, "Remove"))));
+      onclick: () => {
+        const next = added.filter((kept) => kept !== guardName);
+        stage(changes, "guards", next, next.length === 0);
+      },
+    }, "Remove")));
+  }
+  for (const policyName of own) {
+    layers.push(layer("policy", policyName,
+      !stored.includes(policyName) ? notSaved() : !exists(policyName) ? badge("Does not exist", "bad") : loadState(policyName),
+      [open(policyName), el("button", { type: "button", onclick: () => stageOwn(own.filter((kept) => kept !== policyName)) }, "Remove")]));
+  }
+  if (!own.length) layers.push(el("div", { class: "layer none" }, "No policy: the agent can do nothing. Add one below."));
+
   const morePolicies = agentPolicies().filter((policyName) => !own.includes(policyName));
   const pickPolicy = el("select", { "aria-label": "Policy to add to the agent" },
-    el("option", { value: "" }, "Add a policy to this agent\u2026"),
+    el("option", { value: "" }, "Add a policy\u2026"),
     morePolicies.map((policyName) => el("option", { value: policyName }, policyName)));
   pickPolicy.addEventListener("change", () => {
     if (!pickPolicy.value) return;
@@ -606,60 +645,28 @@ function boxPolicies(box) {
     pickPolicy.blur();
     stageOwn([...own, pickPolicy.value]);
   });
-  for (const guard of guards) {
-    const guardName = guard.metadata.name;
-    const skips = isExempt(guard, box);
-    const wanted = guardName in skip ? skip[guardName] : skips;
-    rows.push(el("tr", {},
-      el("td", { class: "wrap" }, guardName),
-      el("td", {}, forBoxes(guard) ? "Guard for this agent" : "Guard of the namespace"),
-      el("td", {}, guardName in skip ? notSaved() : skips ? badge("Skips this agent", "idle") : loadState(guardName)),
-      el("td", {}, fleetOwns(guard) ? "" : el("button", {
-        type: "button",
-        onclick: () => stageIn(changes, "skip", guardName, !wanted, !wanted === skips),
-      }, wanted ? "Apply to this agent" : "Skip this agent"))));
-  }
-  for (const guardName of added) {
-    rows.push(el("tr", {},
-      el("td", { class: "wrap" }, guardName),
-      el("td", {}, "Guard, for every agent of " + namespace),
-      el("td", {}, notSaved()),
-      el("td", {}, el("button", {
-        type: "button",
-        onclick: () => {
-          const next = added.filter((kept) => kept !== guardName);
-          stage(changes, "guards", next, next.length === 0);
-        },
-      }, "Remove"))));
-  }
-
-  const pick = el("select", { "aria-label": "Guard to add to the namespace" },
+  const pickGuard = el("select", { "aria-label": "Guard to add to the namespace" },
     el("option", { value: "" }, "Add a guard that exists\u2026"),
     addable.map((guard) => el("option", { value: guard.metadata.name }, guard.metadata.name)));
-  pick.addEventListener("change", () => {
-    if (!pick.value) return;
-    pick.blur();
-    stage(changes, "guards", [...added, pick.value], false);
+  pickGuard.addEventListener("change", () => {
+    if (!pickGuard.value) return;
+    pickGuard.blur();
+    stage(changes, "guards", [...added, pickGuard.value], false);
   });
 
   return [
-    el("h3", {}, "Policies on this agent"),
-    !own.length && el("p", { class: "note" }, "The agent has no policy of its own, so it may do nothing. Add one below."),
-    missing.length > 0 && el("p", { class: "note" }, `These policies do not exist, so the agent runs without them: ${missing.join(", ")}. ` +
-      "Remove them, or create a policy with that name."),
-    el("table", {},
-      el("thead", {}, el("tr", {}, ["Policy", "Type", "State", ""].map((head) => el("th", {}, head)))),
-      el("tbody", {}, rows)),
-    el("p", { class: "hint" }, "An agent can have more than one policy: a permit in any of them counts, and a forbid in any of them wins. A guard reaches every agent of the namespace, and it can only forbid."),
-    el("div", { class: "bar" },
-      morePolicies.length ? pickPolicy : null,
-      addable.length ? pick : null,
-      el("button", { type: "button", onclick: () => { if (keepsDraft()) newPolicy(true, [namespace]); } }, "New guard for " + namespace)),
+    el("div", { class: "panel" },
+      el("div", { class: "stack" }, layers),
+      el("div", { class: "addrow" },
+        morePolicies.length ? pickPolicy : null,
+        addable.length ? pickGuard : null,
+        el("button", { type: "button", onclick: () => { if (keepsDraft()) newPolicy(true, [namespace]); } }, "New guard for " + namespace)),
+      el("p", { class: "hint" }, "A permit in any policy counts, and a forbid in any policy or guard wins. A guard covers every agent of the namespace.")),
     saveBar(async () => {
-      if (added.length && !confirm(`The guard ${added.join(", ")} will reach every agent of the namespace ${namespace}, not only ${name}. Continue?`)) {
+      if (added.length && !confirm(`The guard ${added.join(", ")} will reach every agent of the namespace ${namespace}, not only ${box.metadata.name}. Continue?`)) {
         throw new Error("Nothing was saved.");
       }
-      if (changes.own) await patch("boxes", name, { spec: policyRefsOf(own) });
+      if (changes.own) await patchBox(box, { spec: policyRefsOf(own) });
       for (const [guardName, wanted] of Object.entries(skip)) {
         const guard = state.policies.find((policy) => policy.metadata.name === guardName);
         if (guard) await patch("policies", guardName, { spec: { exemptBoxes: exemptWith(guard.spec.exemptBoxes, box, wanted) } });

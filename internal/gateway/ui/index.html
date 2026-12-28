@@ -9,7 +9,7 @@
 </head>
 <body>
   <section id="login" hidden>
-    <form id="login-form" class="card">
+    <form id="login-form" class="signin">
       <h1>Strands Box</h1>
       <p>Sign in with a Kubernetes token. The gateway keeps no credential of its own: each action runs with
         your token, and the cluster decides what you can do.</p>
@@ -34,60 +34,15 @@
         <a href="/fleet/?tab=test">Test a policy</a>
       </nav>
       <nav id="tabs" class="tabs" aria-label="Manage">
-        <button type="button" data-tab="boxes">Boxes</button>
-        <button type="button" data-tab="policies">Policies</button>
-        <button type="button" data-tab="reports">Reports</button>
+        <button type="button" data-tab="agents">Agents</button>
+        <button type="button" data-tab="rules">Rules</button>
       </nav>
       <span class="grow"></span>
       <span id="user" class="muted"></span>
       <button type="button" id="logout">Sign out</button>
     </header>
 
-    <main>
-      <section id="list">
-        <div class="scope">
-          <label for="namespace">Namespace</label>
-          <span id="namespace-slot"></span>
-          <span id="scope-hint" class="hint"></span>
-        </div>
-        <div class="bar">
-          <h2 id="list-title"></h2>
-          <span class="grow"></span>
-          <button type="button" id="new" class="primary"></button>
-        </div>
-        <p id="list-hint" class="hint" hidden></p>
-        <p id="list-error" class="error" role="alert"></p>
-        <table>
-          <thead id="list-head"></thead>
-          <tbody id="list-body" class="rows"></tbody>
-        </table>
-        <p id="list-empty" class="muted" hidden></p>
-        <div id="guards" hidden>
-          <div class="bar">
-            <h2>Guards</h2>
-            <span class="grow"></span>
-            <button type="button" id="new-guard" class="primary">New guard</button>
-          </div>
-          <p class="hint">A guard is a namespace-scoped policy: it applies to every agent of the namespaces it
-            selects, whatever policy the agent names, and it can only forbid. A guard can also list specific agents.</p>
-          <table>
-            <thead id="guards-head"></thead>
-            <tbody id="guards-body" class="rows"></tbody>
-          </table>
-          <p id="guards-empty" class="muted" hidden>No guard exists in this cluster.</p>
-          <div class="bar">
-            <h2>Templates</h2>
-          </div>
-          <p class="hint">Ready policies and guards from Strands Box. Select one to open it in a form: you choose the
-            name and the agents or the namespaces, and nothing applies before you save.</p>
-          <table>
-            <thead id="templates-head"></thead>
-            <tbody id="templates-body" class="rows"></tbody>
-          </table>
-        </div>
-      </section>
-      <aside id="detail" hidden></aside>
-    </main>
+    <main id="view"></main>
   </div>
 
   <dialog id="editor">
@@ -104,8 +59,10 @@
   </dialog>
 
   <dialog id="form"></dialog>
+  <dialog id="gallery"></dialog>
 
   <script src="templates.js"></script>
+  <script src="reader.js"></script>
   <script src="forms.js"></script>
   <script src="app.js"></script>
 </body>

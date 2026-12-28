@@ -400,9 +400,18 @@ Deployment of the chart and uses the operator image.
 - It holds no credential and no state. The pod mounts the API server's CA certificate and no
   service account token. Each request carries the caller's own Kubernetes bearer token, so the
   cluster's RBAC decides what the caller can do.
-- The console shows the Boxes of a namespace, every policy with its type and reach, and every
-  report. It creates, edits, suspends and deletes Boxes and policies, and shows a Box's
-  conditions, logs, events and composed policy file.
+- The console has two pages. **Agents** shows each Box of the cluster as a card, grouped by
+  namespace: one word and one sentence say whether the agent is protected, and the card shows its
+  guards and policies as layers. **Rules** shows the policies and the guards as cards, each with
+  the agents it reaches. A token that cannot list the Boxes of the cluster sees one namespace.
+- The page of an agent answers "is it protected" with four checks made from the Box's status and
+  its `BoxReport` (running, policy loaded, no setting that weakens the sandbox, a report newer
+  than 15 minutes), so a report has no page of its own. It then lists what the agent can do
+  (network, commands, files) with the policy or the guard behind each line.
+  `internal/gateway/ui/reader.js` reads the policy text for these lists. It counts a rule of a
+  shape it does not know and never guesses it, and the page then points to the text.
+- It creates, edits, suspends and deletes Boxes and policies, and shows a Box's conditions, logs,
+  events and composed policy file under "Under the hood".
 - The common actions are forms and clicks, and YAML stays for the rest:
   - A Box page lists every policy on the agent: its own policy as a list to select from, and
     each guard of its namespace, with a button to skip the agent. A note says when the agent
@@ -449,7 +458,9 @@ address, one sign-in, one look, and tabs that go from one to the other.
   origin, so the hub never sees a token. It refuses a change that comes from another site.
 - **The look.** The console uses the colors, the fonts (Archivo and JetBrains Mono, embedded,
   SIL Open Font License) and the tab bar of Strands Fleet. The Fleet app is built with the base
-  path `/fleet/` and shows the tabs Boxes, Policies and Reports, which open the console.
+  path `/fleet/` and shows tabs that open the console. The console still opens the right page
+  for a link to `#boxes`, `#policies` or `#reports`, the tabs from before it had the pages Agents
+  and Rules.
 
 The gateway is the only door when nothing else can reach the hub's control port. That needs a
 NetworkPolicy that admits only the gateway's pods, in a cluster that enforces network policies.
@@ -524,7 +535,7 @@ step in the same pod.
 
 ### Policy templates in the console
 
-The Policies page of the console lists templates: the three policy starters of Strands Box (`open`,
+The Rules page of the console offers templates when a person selects New policy or New guard: the three policy starters of Strands Box (`open`,
 `scoped`, `locked`), its model API examples, and guards made from its forbid examples. A template
 opens the new policy form with the rules filled in, and nothing applies before the person saves.
 The texts are in `internal/gateway/ui/templates.js`. The filesystem rules of the examples are left
